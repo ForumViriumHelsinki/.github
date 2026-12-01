@@ -404,6 +404,9 @@ jobs:
     # ubuntu-slim: gh and jq only.
     runs-on: ubuntu-slim
     timeout-minutes: 5
+    # Reads the PR's commits only; the workflow-level write scope is not needed.
+    permissions:
+      pull-requests: read
     steps:
       # Anything but warn|error is a hard error, so a typo cannot silently
       # pass as a check that never runs.

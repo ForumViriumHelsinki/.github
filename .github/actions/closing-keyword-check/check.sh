@@ -15,13 +15,22 @@
 #
 # Lines starting with "#" are skipped (git strips them as comments), and so is
 # everything from git's scissors line down (`git commit --verbose`).
+# --stored turns that skipping off, for messages read from commits that already
+# exist: `git commit -m` and `-F` clean up whitespace only, so "#" lines survive
+# into the stored message and into the squash body.
 #
-# Usage: check.sh FILE...   (a commit-msg hook passes one file)
+# Usage: check.sh [--stored] FILE...   (a commit-msg hook passes one file)
 # Exit:  0 clean, 1 a closing keyword found, 2 usage error.
 set -euo pipefail
 
+strip=1
+if [ "${1:-}" = "--stored" ]; then
+  strip=0
+  shift
+fi
+
 if [ "$#" -eq 0 ]; then
-  echo "usage: $0 COMMIT_MSG_FILE..." >&2
+  echo "usage: $0 [--stored] COMMIT_MSG_FILE..." >&2
   exit 2
 fi
 
@@ -29,10 +38,11 @@ PATTERN='(^|[^[:alnum:]_])(close[sd]?|fix(e[sd])?|resolve[sd]?):?([[:space:]]*#[
 
 found=0
 for file in "$@"; do
-  # Number the lines a commit keeps: stop at the scissors line, skip comments.
-  numbered=$(awk '
-    /^# -+ >8 -+$/ { exit }
-    /^#/ { next }
+  # Number the lines a commit keeps: unless --stored, stop at the scissors
+  # line and skip comments.
+  numbered=$(awk -v strip="$strip" '
+    strip && /^# -+ >8 -+$/ { exit }
+    strip && /^#/ { next }
     { print NR ":" $0 }
   ' "$file")
   [ -n "$numbered" ] || continue

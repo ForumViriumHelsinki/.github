@@ -38,6 +38,10 @@ runs:
           error) level=error ;;
           *) echo "::error::mode must be warn or error (got '$MODE')"; exit 1 ;;
         esac
+        if [ -z "$PR_NUMBER" ]; then
+          echo "::error::closing-keyword-check needs a pull_request event (no PR number in the payload)"
+          exit 1
+        fi
         dir=$(mktemp -d)
         gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
           --jq '.[] | {sha, message: .commit.message}' >"$dir/commits.jsonl"
@@ -48,7 +52,8 @@ runs:
           i=$((i + 1))
           sha=$(jq -r .sha <<<"$line")
           jq -r .message <<<"$line" >"$dir/msg-$i"
-          if ! out=$("$GITHUB_ACTION_PATH/check.sh" "$dir/msg-$i" 2>/dev/null); then
+          # --stored: these are existing commits, so "#" lines are kept text.
+          if ! out=$("$GITHUB_ACTION_PATH/check.sh" --stored "$dir/msg-$i" 2>/dev/null); then
             bad=1
             while IFS= read -r hit; do
               # hit is "<file>:<line>:<text>"; report the commit and the text.

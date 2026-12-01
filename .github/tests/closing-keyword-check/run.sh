@@ -97,7 +97,27 @@ expect_multi
 
 rc=0; "$CHECK" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] || fatal "no arguments: exit $rc, want 2 (usage error)"
-n=$((n + 1))
+rc=0; "$CHECK" --stored >/dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] || fatal "--stored, no files: exit $rc, want 2 (usage error)"
+n=$((n + 2))
+
+# --stored: a stored commit keeps "#" lines (git commit -m/-F clean up
+# whitespace only), so comment and scissors lines are checked like any other.
+expect_stored() { # expect_stored <rc> <fixture> [<substring of output>]
+  local want=$1 f=$2 needle=${3:-} out rc=0
+  out=$("$CHECK" --stored "$work/$f" 2>&1) || rc=$?
+  [ "$rc" = "$want" ] || fatal "--stored $f: exit $rc, want $want. Output:\n$out"
+  if [ -n "$needle" ]; then
+    grep -Fq -- "$needle" <<<"$out" || fatal "--stored $f: output lacks '$needle':\n$out"
+  fi
+  n=$((n + 1))
+}
+expect_stored 1 comment ":3:"
+expect_stored 1 scissors ":5:"
+msg heading "fix: thing\n\n## Fixes #12\n"
+expect 0 heading
+expect_stored 1 heading "## Fixes #12"
+expect_stored 0 refs
 
 # --- the action's shipped step against a stub gh ---------------------------
 
@@ -115,10 +135,10 @@ EOF
 chmod +x "$work/bin/gh"
 [ "$(PATH="$work/bin:$PATH" command -v gh)" = "$work/bin/gh" ] || fatal "stub gh not first on PATH"
 
-run_step() { # run_step <mode> -> sets rc, out
+run_step() { # run_step <mode> [<pr number>] -> sets rc, out
   rc=0
   out=$(cd "$work" && PATH="$work/bin:$PATH" GITHUB_ACTION_PATH="$OLDPWD/$ACTION_DIR" \
-    GH_TOKEN=x REPO=o/r PR_NUMBER=7 MODE="$1" bash -c "$step" 2>&1) || rc=$?
+    GH_TOKEN=x REPO=o/r PR_NUMBER="${2-7}" MODE="$1" bash -c "$step" 2>&1) || rc=$?
 }
 
 # gh api --paginate --jq emits one JSON object per commit.
@@ -145,6 +165,21 @@ run_step error
 [ "$rc" = 0 ] || fatal "clean commits: exit $rc, want 0:\n$out"
 n=$((n + 1))
 
+# A "#" line in a stored commit message is text, not a git comment.
+printf '%s\n' '{"sha":"ddddddd4444","message":"docs: x\n\n## Fixes #12"}' >"$work/commits.json"
+run_step error
+[ "$rc" = 1 ] || fatal "'#'-prefixed keyword line: exit $rc, want 1 (step must pass --stored):\n$out"
+grep -Fq "ddddddd" <<<"$out" || fatal "'#'-prefixed keyword line: commit not named:\n$out"
+n=$((n + 2))
+
+# No PR number (not a pull_request event): a clear error, and gh is not called.
+: >"$work/gh.log"
+run_step error ""
+[ "$rc" = 1 ] || fatal "empty PR number: exit $rc, want 1:\n$out"
+grep -Fq "needs a pull_request event" <<<"$out" || fatal "empty PR number: no clear error:\n$out"
+[ -s "$work/gh.log" ] && fatal "empty PR number: gh was still called"
+n=$((n + 3))
+
 # --- workflow wiring -------------------------------------------------------
 
 default=$(yq -r '.on.workflow_call.inputs."closing-keyword-check".default' "$WORKFLOW")
@@ -156,7 +191,10 @@ uses=$(yq -r ".jobs.\"$JOB\".steps[].uses | select(. != null)" "$WORKFLOW")
   || fatal "job does not use the action fully qualified at @main (got '$uses')"
 runs=$(yq -r ".jobs.\"$JOB\".steps[].run | select(. != null)" "$WORKFLOW")
 grep -Fq '${{' <<<"$runs" && fatal "a run body in $JOB contains \${{"
-n=$((n + 4))
+perms=$(yq -o=json -I=0 ".jobs.\"$JOB\".permissions" "$WORKFLOW")
+[ "$perms" = '{"pull-requests":"read"}' ] \
+  || fatal "job permissions are '$perms', want {\"pull-requests\":\"read\"} (it only reads commits)"
+n=$((n + 5))
 
 validate=$(yq -r ".jobs.\"$JOB\".steps[] | select(.name == \"$VALIDATE_STEP\") | .run" "$WORKFLOW")
 [ -n "$validate" ] || fatal "job has no step '$VALIDATE_STEP'"
