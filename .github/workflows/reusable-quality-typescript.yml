@@ -115,6 +115,57 @@ jobs:
               ;;
           esac
 
+      # anthropics/claude-code-action refuses any actor whose account type is
+      # not User unless allowed_bots lists it, and that throw fails the check
+      # red on every Renovate and release-please PR (#224, #226). This step
+      # applies the same rule first (checkHumanActor in the action's
+      # src/github/validation/actor.ts: Users API type, a 404 or an 'is not a user'
+      # error counts as an app, '*' allows all, a trailing [bot] is ignored) so a refused bot
+      # skips the analysis green and says why. If the lookup fails for any
+      # other reason it allows the run and leaves the decision to the action.
+      - name: Check actor is allowed
+        id: actor
+        if: steps.event.outputs.supported == 'true'
+        env:
+          ACTOR: ${{ github.actor }}
+          ALLOWED_BOTS: ${{ inputs.allowed-bots }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          norm() { printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' | sed -E 's/\[bot\]$//'; }
+          allowed_bot() {
+            local entry actor
+            [ "$(norm "$ALLOWED_BOTS")" = "*" ] && return 0
+            actor="$(norm "$ACTOR")"
+            IFS=',' read -ra entries <<<"$ALLOWED_BOTS"
+            for entry in "${entries[@]}"; do
+              entry="$(norm "$entry")"
+              if [ -n "$entry" ] && [ "$entry" = "$actor" ]; then return 0; fi
+            done
+            return 1
+          }
+          if out="$(gh api "users/$ACTOR" --jq .type 2>&1)"; then
+            type="$out"
+          elif grep -Eq 'HTTP 404|Not Found|is not a user' <<<"$out"; then
+            type="unresolvable"
+          else
+            echo "::warning::Could not look up the account type of '$ACTOR'; leaving the actor check to claude-code-action. $out"
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$type" =~ ^[A-Za-z]+$ ]]; then
+            echo "::warning::Unexpected account type for '$ACTOR'; leaving the actor check to claude-code-action."
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$type" = "User" ] || allowed_bot; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "allowed=false"
+              echo "reason=the actor '$ACTOR' (account type $type) is not in the workflow's allowed bots input, and anthropics/claude-code-action refuses such actors; add it there to run Claude on its pull requests"
+            } >> "$GITHUB_OUTPUT"
+            echo "Actor '$ACTOR' (type $type) is not an allowed bot; skipping the Claude run."
+          fi
+
       - name: Checkout repository
         if: steps.event.outputs.supported == 'true'
         uses: actions/checkout@v4
@@ -180,7 +231,7 @@ jobs:
 
       - name: Claude TypeScript Analysis
         id: analyze
-        if: steps.changed.outputs.count != '0' && steps.changed.outputs.skip != 'true' && steps.event.outputs.supported == 'true'
+        if: steps.changed.outputs.count != '0' && steps.changed.outputs.skip != 'true' && steps.event.outputs.supported == 'true' && steps.actor.outputs.allowed == 'true'
         # Failure here is classified by the 'Classify analysis outcome' step
         # below rather than failing the job outright.
         continue-on-error: true
@@ -431,7 +482,7 @@ jobs:
           TITLE: 'TypeScript Strictness'
           SKIPPED_FOR_SIZE: ${{ steps.changed.outputs.skip }}
           UNSUPPORTED_EVENT: ${{ steps.event.outputs.unsupported }}
-          NOTHING_SCANNED_REASON: 'no changed file matched the configured patterns'
+          NOTHING_SCANNED_REASON: ${{ steps.actor.outputs.reason || 'no changed file matched the configured patterns' }}
         run: |
           set -euo pipefail
           if [ -n "${UNSUPPORTED_EVENT:-}" ]; then
