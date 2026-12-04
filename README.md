@@ -100,6 +100,16 @@ These eight workflows never post a PR comment; Claude is granted no GitHub write
 
 A run in which Claude finishes but returns no structured output ends green with a warning that there is no verdict; re-run it to get one. The job goes red when the analysis itself failed (an API error, the `max-turns` limit, or the `max-budget-usd` ceiling, which defaults to 5 USD), and, when enabled, on blocking findings: `reusable-security-owasp.yml` with `fail-on-critical` (default `true`) and `reusable-security-deps.yml` with `fail-on-high` (default `false`) fail when a blocking finding is itemised or the reported count of them is above zero.
 
+### Superseded and draft runs (code smell, ARIA, WCAG)
+
+`reusable-quality-code-smell.yml`, `reusable-a11y-aria.yml` and `reusable-a11y-wcag.yml` skip draft pull requests, and a new push to a pull request cancels that workflow's analysis still running for the previous push. The job bills for the whole time it waits on the model, so both cut paid minutes. To get a run when a draft is marked ready, list `ready_for_review` in the caller's `types:`:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+```
+
 ### Squash commit parse check
 
 In a repo with `squash_merge_commit_message = PR_BODY`, the PR description becomes the squash commit body, and GitHub hard-wraps it at 72 columns (outside column-0 fenced code blocks) when it builds the commit. A wrap that puts a mid-sentence call such as `name(` at the start of a line makes release-please's conventional-commit parser throw, and release-please drops the commit: a feat/fix PR merges green and cuts no release. The description as written may parse.
