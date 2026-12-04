@@ -45,6 +45,7 @@ echo "STUB-GH-CALLED $*" >> "$STUB_LOG"
 case "$STUB_MODE" in
   User | Bot | Organization) echo "$STUB_MODE" ;;
   404) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  notuser) echo "gh: Copilot is not a user (HTTP 422)" >&2; exit 1 ;;
   500) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
   junk) printf 'Bot\nallowed=true\n' ;;
 esac
@@ -156,6 +157,9 @@ for WF in "${workflows[@]}"; do
   # An app with no user account (404) is a bot, allowed only when listed.
   run_gate Copilot '' 404;                    assert_rc 0; assert_allowed false; assert_reason Copilot
   run_gate Copilot 'copilot' 404;             assert_rc 0; assert_allowed true
+  # The action also treats an "is not a user" lookup error as an app.
+  run_gate Copilot '' notuser;                assert_rc 0; assert_allowed false; assert_reason Copilot
+  run_gate Copilot 'copilot' notuser;         assert_rc 0; assert_allowed true
   # A failed lookup defers to the action rather than hiding a scan.
   run_gate alice '' 500;                      assert_rc 0; assert_allowed true
   # A response that is not a plain type word cannot inject output lines.
