@@ -9,10 +9,12 @@
 #     caller may call several of these, so a shared name would let one cancel
 #     another) and keys on the pull request number;
 #   - cancel-in-progress only for pull_request events, so a dispatch or
-#     schedule run is never cancelled;
+#     schedule run in progress is never cancelled (a queued one can still be
+#     replaced by a newer run in the same group);
 #   - a job-level `if:` on `analyze` that skips draft pull requests.
 #
-# Concurrency group names must also be unique across every reusable-*.yml.
+# Workflow-level concurrency group names must also be unique across every
+# reusable-*.yml. Job-level groups are not compared.
 #
 # Usage: .github/tests/analysis-superseded-runs/run.sh   (no arguments)
 # Requires: yq (mikefarah v4).
@@ -53,7 +55,7 @@ for name in reusable-quality-code-smell reusable-a11y-aria reusable-a11y-wcag; d
   [ "$job_if" = "$want_if" ] || fail "$name" "jobs.analyze.if is '$job_if', expected '$want_if'"
 done
 
-# Group names across every reusable workflow must not collide.
+# Workflow-level group names across every reusable workflow must not collide.
 shopt -s nullglob
 groups=()
 for f in .github/workflows/reusable-*.yml .github/workflows/reusable-*.yaml; do

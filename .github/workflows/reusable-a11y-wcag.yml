@@ -84,7 +84,8 @@ on:
 # otherwise bills for the whole time the job waits on the model (infrastructure
 # #2635). The group carries this workflow's own name because a called
 # workflow's github.workflow is the caller's, and one caller may call several
-# of these. Non-PR runs (workflow_dispatch, schedule) are never cancelled.
+# of these. A non-PR run (workflow_dispatch, schedule) in progress is never
+# cancelled, but a queued one is dropped when a newer run joins the group.
 concurrency:
   group: reusable-a11y-wcag-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
