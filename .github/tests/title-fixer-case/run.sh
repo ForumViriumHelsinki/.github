@@ -39,6 +39,10 @@ const cases = [
   ['Fixed Broken link in docs', 'fix: broken link in docs'],
   ['Add A new thing', 'feat: a new thing'],
   ['Update Docs, again', 'chore: docs, again'],
+  ['Add Read-only mode', 'feat: read-only mode'],
+  ["Fix User's settings page", "fix: user's settings page"],
+  ['Add Ääni support', 'feat: ääni support'],
+  ['Add Read-Only mode', 'feat: Read-Only mode'],
   ['feat: already fine', null],
 ];
 (async () => {
