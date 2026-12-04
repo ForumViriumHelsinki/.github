@@ -2,7 +2,8 @@ name: Claude Code Review (Reusable)
 
 # Automated PR review using Claude Code. Reviews every PR for code quality,
 # potential bugs, security issues, test coverage, and documentation needs.
-# Skips release-please PRs and bot actors by default.
+# Skips release-please PRs and github-actions[bot] by default, and skips any
+# other bot actor that allowed_bots does not list (the action would refuse it).
 #
 # Calling workflow should trigger on:
 #   pull_request:
@@ -119,7 +120,68 @@ jobs:
         with:
           fetch-depth: 0
 
+      # anthropics/claude-code-action refuses any actor whose account type is
+      # not User unless allowed_bots lists it, and that throw fails the check
+      # red on every Renovate and release-please PR (#224, #226). This step
+      # applies the same rule first (checkHumanActor in the action's
+      # src/github/validation/actor.ts: Users API type, a 404 or an 'is not a user'
+      # error counts as an app, '*' allows all, a trailing [bot] is ignored) so a refused bot
+      # skips the review green and says why. If the lookup fails for any
+      # other reason it allows the run and leaves the decision to the action.
+      - name: Check actor is allowed
+        id: actor
+        env:
+          ACTOR: ${{ github.actor }}
+          ALLOWED_BOTS: ${{ inputs.allowed_bots }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          norm() { printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' | sed -E 's/\[bot\]$//'; }
+          allowed_bot() {
+            local entry actor
+            [ "$(norm "$ALLOWED_BOTS")" = "*" ] && return 0
+            actor="$(norm "$ACTOR")"
+            IFS=',' read -ra entries <<<"$ALLOWED_BOTS"
+            for entry in "${entries[@]}"; do
+              entry="$(norm "$entry")"
+              if [ -n "$entry" ] && [ "$entry" = "$actor" ]; then return 0; fi
+            done
+            return 1
+          }
+          if out="$(gh api "users/$ACTOR" --jq .type 2>&1)"; then
+            type="$out"
+          elif grep -Eq 'HTTP 404|Not Found|is not a user' <<<"$out"; then
+            type="unresolvable"
+          else
+            echo "::warning::Could not look up the account type of '$ACTOR'; leaving the actor check to claude-code-action. $out"
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$type" =~ ^[A-Za-z]+$ ]]; then
+            echo "::warning::Unexpected account type for '$ACTOR'; leaving the actor check to claude-code-action."
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$type" = "User" ] || allowed_bot; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "allowed=false"
+              echo "reason=the actor '$ACTOR' (account type $type) is not in the workflow's allowed bots input, and anthropics/claude-code-action refuses such actors; add it there to run Claude on its pull requests"
+            } >> "$GITHUB_OUTPUT"
+            echo "Actor '$ACTOR' (type $type) is not an allowed bot; skipping the Claude run."
+          fi
+
+      - name: Report that the review was skipped
+        if: steps.actor.outputs.allowed != 'true'
+        env:
+          REASON: ${{ steps.actor.outputs.reason }}
+        run: |
+          set -euo pipefail
+          MSG="Claude Code Review: no review ran — ${REASON:-the actor check did not allow the run}."
+          echo "::notice::$MSG"
+          printf '## Claude Code Review\n\n%s\n' "$MSG" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Claude Code Review
+        if: steps.actor.outputs.allowed == 'true'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
