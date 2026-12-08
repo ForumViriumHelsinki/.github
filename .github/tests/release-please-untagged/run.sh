@@ -42,6 +42,11 @@ expect_contains "runs only on push" "github.event_name == 'push'" "$COND"
 expect_contains "honours missed-release-check: off" "inputs.missed-release-check != 'off'" "$COND"
 expect_contains "skipped when a release was created" "steps.release.outputs.releases_created != 'true'" "$COND"
 
+# release-please-action gets no target-branch, so it acts on the default
+# branch; the check must query that branch, not the pushed ref.
+expect_eq "queries the default branch" '${{ github.event.repository.default_branch }}' \
+  "$(yq "$STEP | .env.BRANCH" "$WF")"
+
 # The step must sit before the releasable-commit guard, so an `error` there
 # cannot skip it.
 ORDER=$(yq '[.jobs.release-please.steps[].id] | join(" ")' "$WF")
@@ -75,7 +80,8 @@ run_step() { # mode, reply, [gh_fail] -> sets RC, OUT, OUTPUTS, SUMMARY
   SUMMARY=$(cat "$TMP/summary")
 }
 
-PENDING='[{"number":18,"title":"chore: release main","mergedAt":"2026-11-24T10:00:00Z"}]'
+PENDING='[{"number":18,"title":"chore: release main","mergedAt":"2026-11-24T10:00:00Z","headRefName":"release-please--branches--main"}]'
+HAND_LABELLED='[{"number":7,"title":"feat: add x","mergedAt":"2026-11-20T10:00:00Z","headRefName":"feat/x"}]'
 
 run_step warn '[]'
 expect_contains "stub gh ran" "STUB-GH-SENTINEL" "$OUT"
@@ -85,6 +91,7 @@ ARGS=$(cat "$TMP/args")
 expect_contains "lists merged PRs" "--state merged" "$ARGS"
 expect_contains "on the pushed branch" "--base main" "$ARGS"
 expect_contains "with the pending label" "--label autorelease: pending" "$ARGS"
+expect_contains "requests the head branch" "headRefName" "$ARGS"
 
 run_step warn "$PENDING"
 expect_eq "pending in warn mode: exit 0" 0 "$RC"
@@ -95,6 +102,10 @@ expect_contains "summary names the PR" "- #18 chore: release main" "$SUMMARY"
 run_step error "$PENDING"
 expect_eq "pending in error mode: exit 1" 1 "$RC"
 expect_contains "error mode annotates" "::error::release-please did not tag 1 merged release PR(s)" "$OUT"
+
+run_step error "$HAND_LABELLED"
+expect_eq "hand-labelled non-release PR: exit 0" 0 "$RC"
+expect_eq "hand-labelled non-release PR: output false" "untagged_release=false" "$OUTPUTS"
 
 run_step warn '' 1
 expect_eq "gh failure: exit 0" 0 "$RC"
