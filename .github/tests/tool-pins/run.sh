@@ -175,7 +175,9 @@ try:
 except (OSError, ValueError) as err:
     failures.append(f"renovate.json: {err}")
     renovate = {}
-managers = [m for m in renovate.get("customManagers", []) if m.get("customType") == "regex"]
+# The Claude model manager (custom.* datasource) is checked by renovate-model-pins.
+managers = [m for m in renovate.get("customManagers", [])
+            if m.get("customType") == "regex" and not str(m.get("datasourceTemplate", "")).startswith("custom.")]
 check(managers, "renovate.json has no regex customManagers")
 ls = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True)
 if ls.returncode == 0:

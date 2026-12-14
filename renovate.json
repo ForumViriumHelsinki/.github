@@ -65,8 +65,28 @@
       ],
       "depNameTemplate": "astral-sh/ruff",
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Claude model IDs pinned as workflow_call input defaults, e.g. default: 'claude-opus-5-5' or 'claude-opus-5' (a .0 release has no minor). Dated snapshot IDs and prose mentions are not matched.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "default:\\s*[\"']?(?<currentValue>(?<depName>claude-(?:opus|sonnet|haiku|fable))-\\d+(?:-\\d{1,2})?)[\"'\\s]"
+      ],
+      "datasourceTemplate": "custom.claude-models",
+      "versioningTemplate": "regex:^{{{depName}}}-(?<major>\\d+)(?:-(?<minor>\\d{1,2}))?$"
     }
   ],
+  "customDatasources": {
+    "claude-models": {
+      "description": "Claude models listed by models.dev (https://models.dev/api.json, anthropic.models), a public catalogue that needs no API key. Its release_date becomes the release timestamp and status deprecated marks a deprecated model. The per-line regex versioning above drops other model lines and dated snapshot IDs.",
+      "defaultRegistryUrlTemplate": "https://models.dev/api.json",
+      "format": "json",
+      "transformTemplates": [
+        "{\"releases\": [anthropic.models.*.{\"version\": id, \"releaseTimestamp\": release_date, \"isDeprecated\": status = \"deprecated\"}]}"
+      ]
+    }
+  },
   "packageRules": [
     {
       "description": "rulesync ships a major almost daily. Wait a week and batch weekly. Consumers run reusable-sync-ai-rules.yml at @main, so a merged bump reaches every caller: lint.yml's generate --check guards this repo's copies, and its 'Consumer sync path' step guards the callers' config-less fetch + generate.",
@@ -104,6 +124,11 @@
       "prBodyNotes": [
         "Renovate cannot recompute the release checksum. Update `RUFF_SHA256` in .github/workflows/lint.yml by hand: `curl -fsSL https://github.com/astral-sh/ruff/releases/download/{{{newVersion}}}/ruff-x86_64-unknown-linux-gnu.tar.gz | sha256sum`. Until then the `sha256sum -c` step fails, so this PR stays red (fails closed)."
       ]
+    },
+    {
+      "description": "A model change alters review behaviour and cost for every caller, so it gets its own PR instead of riding in a grouped dependency update.",
+      "matchDatasources": ["custom.claude-models"],
+      "groupName": "Claude model IDs"
     }
   ]
 }
