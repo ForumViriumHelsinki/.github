@@ -84,6 +84,13 @@ permissions:
 
 jobs:
   analyze:
+    # Bot gate: with the default allowed-bots (''), the 'Check actor
+    # is allowed' step refuses every actor whose login ends in [bot] (an App
+    # account; a user login cannot contain brackets). Skipping it here
+    # saves starting a runner only to skip in that step. Any other allowed-bots
+    # value is left to the step, which normalises the list and asks the Users
+    # API. The literal must equal the input's default (bot-job-gate test).
+    if: (inputs.allowed-bots != '' || !endsWith(github.actor, '[bot]'))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:

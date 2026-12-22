@@ -109,9 +109,17 @@ permissions:
 
 jobs:
   review:
+    # Bot gate: with the default allowed_bots ('claude[bot],claude'), the
+    # 'Check actor is allowed' step refuses every actor whose login ends in
+    # [bot] (an App account; a user login cannot contain brackets) except
+    # claude[bot]. Skipping it here saves starting a runner only to skip in
+    # that step. Any other allowed_bots value is left to the step, which
+    # normalises the list and asks the Users API. The literal must equal the
+    # input's default (bot-job-gate test).
     if: >-
       (!inputs.skip_release_please || !startsWith(github.head_ref, 'release-please--')) &&
-      (!inputs.skip_bots || github.actor != 'github-actions[bot]')
+      (!inputs.skip_bots || github.actor != 'github-actions[bot]') &&
+      (inputs.allowed_bots != 'claude[bot],claude' || !endsWith(github.actor, '[bot]') || github.actor == 'claude[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:

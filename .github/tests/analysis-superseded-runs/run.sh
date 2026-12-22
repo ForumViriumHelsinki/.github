@@ -11,7 +11,10 @@
 #   - cancel-in-progress only for pull_request events, so a dispatch or
 #     schedule run in progress is never cancelled (a queued one can still be
 #     replaced by a newer run in the same group);
-#   - a job-level `if:` on `analyze` that skips draft pull requests.
+#   - a job-level `if:` on `analyze` that is exactly the draft clause and
+#     the bot clause, each parenthesised, joined by `&&` (bot-job-gate checks
+#     the bot clause against the input default; this pins the whole
+#     expression so no other operand can be inserted between them).
 #
 # Workflow-level concurrency group names must also be unique across every
 # reusable-*.yml. Job-level groups are not compared.
@@ -29,6 +32,8 @@ fail() { printf '  FAIL [%s] %s\n' "$1" "$2"; failures=$((failures + 1)); }
 
 want_cancel="\${{ github.event_name == 'pull_request' }}"
 want_if="github.event_name != 'pull_request' || github.event.pull_request.draft != true"
+want_bot="inputs.allowed-bots != '' || !endsWith(github.actor, '[bot]')"
+want_job_if="($want_if) && ($want_bot)"
 
 for name in reusable-quality-code-smell reusable-a11y-aria reusable-a11y-wcag; do
   f=".github/workflows/$name.yml"
@@ -52,7 +57,7 @@ for name in reusable-quality-code-smell reusable-a11y-aria reusable-a11y-wcag; d
 
   job_if="$(yq '.jobs.analyze.if // ""' "$f")"
   n=$((n + 1))
-  [ "$job_if" = "$want_if" ] || fail "$name" "jobs.analyze.if is '$job_if', expected '$want_if'"
+  [ "$job_if" = "$want_job_if" ] || fail "$name" "jobs.analyze.if is '$job_if', expected '$want_job_if'"
 done
 
 # Workflow-level group names across every reusable workflow must not collide.
