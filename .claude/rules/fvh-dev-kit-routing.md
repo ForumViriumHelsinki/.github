@@ -17,4 +17,6 @@ If its `fvh-*` skills are available, use them for FVH platform work instead of r
 | Feature flags, autoscaling, error tracking | `fvh-runtime-config` |
 | Check a repo against FVH conventions | `fvh-compliance-check` |
 
+To enable, deploy or check an app on the cluster, work from the `infrastructure` repository as well as the app's own: fetch it, follow `.claude/rules/application-onboarding.md` on `origin/main`, and use its `just render-diff`, `just app-status` and `just app-detail` recipes. Its rules and skills do not load in a session started in the app's repository.
+
 If the skills are not available, follow the other FVH rules in this directory and say that the dev kit would give more specific guidance.
