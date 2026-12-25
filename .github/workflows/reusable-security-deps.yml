@@ -534,6 +534,7 @@ jobs:
           TITLE: 'Dependency Security Audit'
           SKIPPED_FOR_SIZE: ${{ steps.changed.outputs.skip }}
           UNSUPPORTED_EVENT: ${{ steps.event.outputs.unsupported }}
+          UNCHANGED_SINCE_CLEAN: ${{ steps.changed.outputs.unchanged }}
           NOTHING_SCANNED_REASON: ${{ steps.actor.outputs.reason || 'no lockfile changed, or the audit command produced no output' }}
         run: |
           set -euo pipefail
@@ -541,6 +542,8 @@ jobs:
             REASON="this workflow does not support the '$UNSUPPORTED_EVENT' trigger (anthropics/claude-code-action rejects it); call it from pull_request"
           elif [ "${SKIPPED_FOR_SIZE:-false}" = "true" ]; then
             REASON="the PR diff exceeded max-diff-lines, so the diff-size gate skipped the analysis"
+          elif [ "${UNCHANGED_SINCE_CLEAN:-}" = "true" ]; then
+            REASON="no PR file in the configured patterns changed since the previous head, which was scanned clean"
           else
             REASON="${NOTHING_SCANNED_REASON:-the analysis step did not run}"
           fi

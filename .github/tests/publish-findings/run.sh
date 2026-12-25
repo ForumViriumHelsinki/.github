@@ -305,13 +305,13 @@ awk '
   inrun                                            { print }
 ' "$WORKFLOW" | sed 's/^          //' > "$work/report.sh"
 
-# run_report <name> <unsupported-event> <skipped-for-size>
+# run_report <name> <unsupported-event> <skipped-for-size> [<unchanged>]
 run_report() {
   CASE_NAME="report/$1"
   rm -rf "$work/run"
   mkdir -p "$work/run"
   set +e
-  TITLE='Test Analysis' UNSUPPORTED_EVENT="$2" SKIPPED_FOR_SIZE="$3" \
+  TITLE='Test Analysis' UNSUPPORTED_EVENT="$2" SKIPPED_FOR_SIZE="$3" UNCHANGED_SINCE_CLEAN="${4:-}" \
     NOTHING_SCANNED_REASON='no changed file matched the configured patterns' \
     GITHUB_STEP_SUMMARY="$work/run/summary.md" \
     bash "$work/report.sh" > "$work/run/annotations.txt" 2> "$work/run/stderr.txt"
@@ -333,6 +333,13 @@ assert_in "$ANNOTATIONS" "does not support the 'push' trigger"
 assert_in "$ANNOTATIONS" 'call it from pull_request'
 assert_in "$SUMMARY" "'push'"
 assert_in "$SUMMARY" 'green because nothing was scanned'
+assert_not_in "$SUMMARY" 'no changed file matched'
+
+# An incremental re-scan that found no PR file changed since a clean head.
+run_report unchanged-since-clean '' false true
+assert_rc 0
+assert_lines "$ANNOTATIONS" '^::notice::' 1
+assert_in "$SUMMARY" 'no PR file in the configured patterns changed since the previous head, which was scanned clean'
 assert_not_in "$SUMMARY" 'no changed file matched'
 
 run_report diff-size '' true
