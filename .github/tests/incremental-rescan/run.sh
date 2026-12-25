@@ -13,7 +13,13 @@
 #   - "the previous run succeeded" does not mean it analysed anything (the
 #     diff-size and no-match skips are green too), so the proof is a cache
 #     marker that `Check whether this scan was clean` writes only after a
-#     complete, finding-free analysis.
+#     complete, finding-free analysis;
+#   - the PR's file set can also grow from the base side (a retarget, a
+#     revert on the base of a change the branch also carries) without
+#     touching BEFORE..AFTER, so the marker stores the PR files the clean
+#     scan covered and every PR file outside that list is scanned again;
+#   - a later run on the same head that is not clean writes a dirty marker,
+#     which turns narrowing off for the next push.
 #
 # For every step binding FILE_PATTERNS it checks the wiring with yq, then
 # EXTRACTS the shipped file-list and clean-check bodies and runs them on
@@ -70,17 +76,56 @@ edit src/a.py fresh
 F1="$(g rev-parse HEAD)"
 g update-ref refs/remotes/origin/main "$MAIN2"
 
-# run_changed <head> <prior-hit> <before> <patterns>
+# Base-side growth. Retarget: develop (from the first main commit) adds
+# src/d.py; the PR branch rt from develop adds src/e.py (R0, scanned clean
+# against develop, so its list is src/e.py), then R1 edits src/e.py and the
+# PR now targets main. Base revert: main3 squash-lands src/f.py, which the
+# PR branch rv (from MAIN2) also carries next to src/g.py (V0, scanned clean
+# against main3 on a merge-commit checkout, so its list is src/g.py); main4
+# reverts src/f.py and V1 edits src/g.py. M1 is the merge commit
+# actions/checkout builds for V1 on main4.
+FIRST="$(g rev-list --max-parents=0 main)"
+g switch -q -c develop "$FIRST"
+edit src/d.py d
+g switch -q -c rt
+edit src/e.py e
+R0="$(g rev-parse HEAD)"
+edit src/e.py e2
+R1="$(g rev-parse HEAD)"
+g switch -q -c main3 "$MAIN2"
+edit src/f.py f
+g switch -q -c rv "$MAIN2"
+edit src/g.py g
+edit src/f.py f
+V0="$(g rev-parse HEAD)"
+edit src/g.py g2
+V1="$(g rev-parse HEAD)"
+g switch -q -c main4 main3
+g rm -q src/f.py && g commit -q -m "revert src/f.py"
+MAIN4="$(g rev-parse HEAD)"
+g switch -q --detach "$MAIN4"
+g merge -q --no-edit "$V1"
+M1="$(g rev-parse HEAD)"
+g switch -q pr
+
+# run_changed <head> <prior-hit> <before> <patterns> <prior list|-> [prior-dirty] [checkout] [base sha]
+# The prior list is the marker's pr-files (space-separated); '-' means the
+# marker carried none. checkout defaults to <head>; base sha to MAIN2.
 run_changed() {
-  g checkout -q --detach "$1"
+  g update-ref refs/remotes/origin/main "${8:-$MAIN2}"
+  g checkout -q --detach "${7:-$1}"
   rm -rf "$work/run" && mkdir -p "$work/run"
   : > "$work/run/out"
+  if [ "$5" != - ]; then
+    mkdir -p "$work/run/analysis-clean-marker"
+    tr ' ' '\n' <<<"$5" | sed '/^$/d' > "$work/run/analysis-clean-marker/pr-files"
+  fi
   local rc=0
   (
     cd "$repo"
     while IFS=$'\t' read -r k v; do [ -n "$k" ] && export "$k=$v"; done < "$work/literal-env"
-    PRIOR_CLEAN="$2" BEFORE="$3" AFTER="$1" EVENT_NAME=pull_request BASE_REF=main \
-      FILE_PATTERNS="$4" FILE_LIMIT=50 MAX_DIFF_LINES=0 \
+    PRIOR_CLEAN="$2" PRIOR_DIRTY="${6:-}" BEFORE="$3" AFTER="$1" EVENT_NAME=pull_request BASE_REF=main \
+      FILE_PATTERNS="$4" FILE_LIMIT=50 MAX_DIFF_LINES=0 RUNNER_TEMP="$work/run" \
       GITHUB_OUTPUT="$work/run/out" GITHUB_STEP_SUMMARY="$work/run/summary" bash "$work/changed.sh"
   ) > "$work/run/stdout" 2>&1 || rc=$?
   ok; [ "$rc" = 0 ] || fail "file-list step exited $rc: $(head -c 300 "$work/run/stdout")"
@@ -88,12 +133,19 @@ run_changed() {
   COUNT="$(sed -n 's/^count=//p' "$work/run/out")"
   UNCHANGED="$(sed -n 's/^unchanged=//p' "$work/run/out")"
   NARROWED="$(sed -n 's/^narrowed=//p' "$work/run/out")"
+  PR_FILES="$({ tr '\n' ' ' < "$work/run/analysis-pr-files"; } 2>/dev/null || true)"
 }
 
-# run_clean <payload json or ''> <analyze outcome> <degraded> <truncated> <unchanged>
+# run_clean <payload json or ''> <analyze outcome> <degraded> <truncated> <unchanged> [pr-files|-]
+# pr-files is what the file-list step wrote (space-separated); '-' means it
+# wrote nothing. Defaults to 'src/a.py src/b.py'.
 run_clean() {
   rm -rf "$work/rt" && mkdir -p "$work/rt"
   if [ -n "$1" ]; then printf '%s\n' "$1" > "$work/rt/publish-findings-input.json"; fi
+  local list="${6:-src/a.py src/b.py}"
+  if [ "$list" != - ]; then tr ' ' '\n' <<<"$list" > "$work/rt/analysis-pr-files"; fi
+  # A stale restored marker from the previous head must not leak into this one.
+  mkdir -p "$work/rt/analysis-clean-marker" && echo stale > "$work/rt/analysis-clean-marker/stale"
   : > "$work/rt/out"
   local rc=0
   ANALYZE_OUTCOME="$2" DEGRADED="$3" TRUNCATED="$4" UNCHANGED="$5" RUNNER_TEMP="$work/rt" \
@@ -102,6 +154,9 @@ run_clean() {
   CLEAN="$(sed -n 's/^clean=//p' "$work/rt/out")"
   MARKER=no
   if [ -s "$work/rt/analysis-clean-marker/scanned" ]; then MARKER=yes; fi
+  MARKER_FILES="$({ tr '\n' ' ' < "$work/rt/analysis-clean-marker/pr-files"; } 2>/dev/null || true)"
+  STALE=no
+  if [ -e "$work/rt/analysis-clean-marker/stale" ]; then STALE=yes; fi
 }
 
 found=0
@@ -118,19 +173,36 @@ for WF in .github/workflows/reusable-*.yml .github/workflows/reusable-*.yaml; do
   {
     eq "$(sel prior .uses | cut -d@ -f1)" actions/cache/restore "lookup step action"
     ok; grep -qE '@[0-9a-f]{40}$' <<<"$(sel prior .uses)" || fail "actions/cache/restore is not SHA-pinned"
-    eq "$(sel prior '.with.lookup-only')" true "lookup-only"
+    # A full restore, not lookup-only: the file list step reads pr-files.
+    eq "$(sel prior '.with.lookup-only')" "" "lookup-only"
+    eq "$(sel prior .with.path)" '${{ runner.temp }}/analysis-clean-marker' "lookup path"
     eq "$(sel prior .with.key)" '${{ steps.scankey.outputs.prefix }}-${{ github.event.before }}' "lookup key"
     ok; case "$(sel prior .if)" in *"github.event.action == 'synchronize'"*) ;; *) fail "the lookup does not require a synchronize event" ;; esac
+    eq "$(sel priordirty .uses)" "$(sel prior .uses)" "dirty lookup action"
+    eq "$(sel priordirty '.with.lookup-only')" true "dirty lookup-only"
+    eq "$(sel priordirty .with.key)" '${{ steps.scankey.outputs.prefix }}-dirty-${{ github.event.before }}' "dirty lookup key"
+    eq "$(sel priordirty .if)" "steps.event.outputs.supported == 'true' && steps.prior.outputs.cache-hit == 'true'" "dirty lookup if:"
     eq "$(sel changed .env.PRIOR_CLEAN)" '${{ steps.prior.outputs.cache-hit }}' "file list PRIOR_CLEAN"
+    eq "$(sel changed .env.PRIOR_DIRTY)" '${{ steps.priordirty.outputs.cache-hit }}' "file list PRIOR_DIRTY"
     eq "$(sel changed .env.BEFORE)" '${{ github.event.before }}' "file list BEFORE"
     eq "$(sel changed .env.AFTER)" '${{ github.event.pull_request.head.sha }}' "file list AFTER"
     eq "$(sel scankey .env.INPUTS_JSON)" '${{ toJSON(inputs) }}' "marker key covers every input"
     ok; [ -n "$(sel scankey .env.SCAN)" ] || fail "the marker key names no scan"
   }
-  # The marker is written last in the job, so a failing step or gate above
-  # (default success()) leaves none.
-  last2="$(yq -r '[.jobs | to_entries | .[0].value.steps[] | .name] | .[-2:] | join("|")' "$WF")"
-  eq "$last2" "Check whether this scan was clean|Record a clean scan" "last two steps of the scan job"
+  # The clean marker is written after every other step, so a failing step or
+  # gate above (default success()) leaves none; the dirty marker follows it.
+  last4="$(yq -r '[.jobs | to_entries | .[0].value.steps[] | .name] | .[-4:] | join("|")' "$WF")"
+  eq "$last4" "Check whether this scan was clean|Record a clean scan|Mark a scan that was not clean|Record a scan that was not clean" "last four steps of the scan job"
+  # shellcheck disable=SC2016
+  {
+    eq "$(sel dirty .if)" "\${{ !cancelled() && github.event_name == 'pull_request' && steps.scankey.outputs.prefix != '' && steps.clean.outputs.clean != 'true' && (steps.analyze.outcome != 'skipped' || failure()) }}" "dirty mark if:"
+    eq "$(yq '[.jobs | to_entries | .[0].value.steps[] | select(.name == "Record a scan that was not clean")] | .[0].if' "$WF")" \
+      "\${{ !cancelled() && steps.dirty.outcome == 'success' }}" "dirty save if:"
+    eq "$(yq '[.jobs | to_entries | .[0].value.steps[] | select(.name == "Record a scan that was not clean")] | .[0].with.key' "$WF")" \
+      '${{ steps.scankey.outputs.prefix }}-dirty-${{ github.event.pull_request.head.sha }}' "dirty save key"
+    eq "$(yq '[.jobs | to_entries | .[0].value.steps[] | select(.name == "Record a scan that was not clean")] | .[0].with.path' "$WF")" \
+      '${{ runner.temp }}/analysis-dirty-marker' "dirty save path"
+  }
   eq "$(yq '[.jobs | to_entries | .[0].value.steps[] | select(.name == "Record a clean scan")] | .[0].if' "$WF")" \
     "steps.clean.outputs.clean == 'true'" "save step if:"
   # shellcheck disable=SC2016
@@ -150,30 +222,56 @@ for WF in .github/workflows/reusable-*.yml .github/workflows/reusable-*.yaml; do
 
   # ------------------------------------------------------------- file list
   P='**/*.py **/*.md'
+  AB='src/a.py src/b.py'
   CASE="$W/push-edits-one-pr-file"
-  run_changed "$B1" true "$B0" "$P"
+  run_changed "$B1" true "$B0" "$P" "$AB"
   eq "$FILES" "src/a.py " "files"; eq "$COUNT" 1 "count"; eq "$NARROWED" true "narrowed"; eq "$UNCHANGED" false "unchanged"
+  eq "$PR_FILES" "src/a.py src/b.py " "PR file list for the marker (before narrowing)"
   ok; grep -q 're-scanning the 1 of 2 PR file(s) this push changed' "$work/run/stdout" || fail "no narrowing notice"
 
   CASE="$W/merge-from-base-adds-nothing"
-  run_changed "$B2" true "$B1" "$P"
+  run_changed "$B2" true "$B1" "$P" "$AB"
   eq "$COUNT" 0 "count"; eq "$UNCHANGED" true "unchanged"
 
   CASE="$W/no-marker-scans-whole-pr"
-  run_changed "$B1" '' "$B0" "$P"
+  run_changed "$B1" '' "$B0" "$P" -
   eq "$FILES" "src/a.py src/b.py " "files"; eq "$NARROWED" false "narrowed"
 
+  CASE="$W/marker-without-file-list-scans-whole-pr"
+  run_changed "$B1" true "$B0" "$P" -
+  eq "$FILES" "src/a.py src/b.py " "files"; eq "$NARROWED" false "narrowed"
+
+  CASE="$W/dirty-marker-scans-whole-pr"
+  run_changed "$B1" true "$B0" "$P" "$AB" true
+  eq "$FILES" "src/a.py src/b.py " "files"; eq "$NARROWED" false "narrowed"
+
+  CASE="$W/pr-file-outside-the-clean-list-is-scanned"
+  run_changed "$B1" true "$B0" "$P" "src/a.py"
+  eq "$FILES" "src/a.py src/b.py " "files"; eq "$NARROWED" true "narrowed"
+
   CASE="$W/force-push-scans-whole-pr"
-  run_changed "$F1" true "$B1" "$P"
+  run_changed "$F1" true "$B1" "$P" "$AB"
   eq "$FILES" "src/a.py " "files (the rewritten PR's own files)"; eq "$NARROWED" false "narrowed"
 
   CASE="$W/unknown-before-scans-whole-pr"
-  run_changed "$B1" true 0123456789abcdef0123456789abcdef01234567 "$P"
+  run_changed "$B1" true 0123456789abcdef0123456789abcdef01234567 "$P" "$AB"
   eq "$FILES" "src/a.py src/b.py " "files"; eq "$NARROWED" false "narrowed"
+
+  # The PR moved from develop to main: develop's src/d.py joined the PR.
+  CASE="$W/retarget-scans-files-that-joined"
+  run_changed "$R1" true "$R0" "$P" "src/e.py"
+  eq "$FILES" "src/d.py src/e.py " "files"; eq "$NARROWED" true "narrowed"
+
+  # main reverted src/f.py, which the branch also carries, so it rejoined.
+  CASE="$W/base-revert-scans-files-that-rejoined"
+  run_changed "$V1" true "$V0" "$P" "src/g.py" '' "$M1" "$MAIN4"
+  eq "$FILES" "src/f.py src/g.py " "files"; eq "$NARROWED" true "narrowed"
 
   # ----------------------------------------------------------- clean check
   CLEAN_PAYLOAD='{"secrets_count": 0, "total_issues": 0, "findings": []}'
   CASE="$W/clean/complete-and-empty";  run_clean "$CLEAN_PAYLOAD" success false false false; eq "$CLEAN" true clean; eq "$MARKER" yes marker
+  eq "$MARKER_FILES" "src/a.py src/b.py " "marker stores the PR file list"; eq "$STALE" no "previous marker cleared"
+  CASE="$W/clean/no-pr-file-list";     run_clean "$CLEAN_PAYLOAD" success false false false -; eq "$CLEAN" false clean; eq "$MARKER" no marker
   CASE="$W/clean/has-finding";         run_clean '{"total_issues": 1, "findings": [{"file": "a.py", "severity": "Low", "description": "x"}]}' success false false false; eq "$CLEAN" false clean; eq "$MARKER" no marker
   CASE="$W/clean/count-without-item";  run_clean '{"total_issues": 2, "findings": []}' success false false false; eq "$CLEAN" false clean
   CASE="$W/clean/truncated";           run_clean "$CLEAN_PAYLOAD" success false true false; eq "$CLEAN" false clean

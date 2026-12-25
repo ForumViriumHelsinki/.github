@@ -195,13 +195,17 @@ jobs:
 
       # Incremental re-scan on a PR push (synchronize): when the previous PR
       # head was analysed clean, only the PR files this push changed need
-      # analysing again. A one-byte cache entry keyed on that head is the
-      # proof; `Check whether this scan was clean` decides when to write
-      # one. Its key carries this workflow's name and a hash of every input,
-      # so a marker from another scan or another configuration never
-      # counts. Caches a PR run writes are readable by its later runs and by
-      # no other PR. No marker, a force-push, or any lookup failure falls
-      # back to the whole PR.
+      # analysing again. A small cache entry keyed on that head records the
+      # clean scan and the PR files it covered; `Check whether this scan was
+      # clean` decides when to write one. A later run on the same head that
+      # is not clean writes a `-dirty-` entry, which overrides it. The key
+      # carries this workflow's name and a hash of every input, so a marker
+      # from another scan or another configuration never counts. Caches a PR
+      # run writes are readable by its later runs and by no other PR. The
+      # marker is not authenticated: any job in the PR's cache scope can
+      # write one, so it saves cost on a PR-triggered scan and proves nothing
+      # to a scan enforced from outside the PR. No marker, a dirty marker, a
+      # force-push, or any lookup failure falls back to the whole PR.
       - name: Key the clean-scan marker
         id: scankey
         if: steps.event.outputs.supported == 'true' && steps.actor.outputs.allowed == 'true'
@@ -220,6 +224,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/analysis-clean-marker
           key: ${{ steps.scankey.outputs.prefix }}-${{ github.event.before }}
+
+      - name: Look up a scan of the previous head that was not clean
+        id: priordirty
+        if: steps.event.outputs.supported == 'true' && steps.prior.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/analysis-dirty-marker
+          key: ${{ steps.scankey.outputs.prefix }}-dirty-${{ github.event.before }}
           lookup-only: true
 
       - name: Get changed files
@@ -227,6 +239,7 @@ jobs:
         if: steps.event.outputs.supported == 'true' && steps.actor.outputs.allowed == 'true'
         env:
           PRIOR_CLEAN: ${{ steps.prior.outputs.cache-hit }}
+          PRIOR_DIRTY: ${{ steps.priordirty.outputs.cache-hit }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.pull_request.head.sha }}
           EVENT_NAME: ${{ github.event_name }}
@@ -250,19 +263,28 @@ jobs:
           # above keeps the shell from globbing them before git sees them.
           ALL_FILES=$(git diff --name-only "$RANGE" -- $FILE_PATTERNS 2>/dev/null || echo "")
           # Incremental re-scan (see 'Key the clean-scan marker'): when the
-          # previous head was scanned clean and this push fast-forwards it,
-          # keep only the PR files the push changed. Intersecting with the
-          # PR's own files drops what a merge from the base brought in.
+          # previous head was scanned clean, no run on it was not, and this
+          # push fast-forwards it, keep the PR files the push changed plus
+          # every PR file that clean scan did not cover. A retarget or a
+          # revert on the base widens the PR without touching before..head,
+          # so the second set is what catches it. Intersecting with the PR's
+          # own files drops what a merge from the base brought in. The full
+          # PR file list goes to the marker this run may write.
+          printf '%s\n' "$ALL_FILES" | sed '/^$/d' > "$RUNNER_TEMP/analysis-pr-files"
+          PRIOR_LIST="$RUNNER_TEMP/analysis-clean-marker/pr-files"
           UNCHANGED=false
           NARROWED=false
-          if [ "${PRIOR_CLEAN:-}" = "true" ] && [ -n "$ALL_FILES" ] \
+          if [ "${PRIOR_CLEAN:-}" = "true" ] && [ "${PRIOR_DIRTY:-}" != "true" ] && [ -f "$PRIOR_LIST" ] && [ -n "$ALL_FILES" ] \
              && git merge-base --is-ancestor "$BEFORE" "$AFTER" 2>/dev/null \
              && INC=$(git diff --name-only "$BEFORE" "$AFTER" -- $FILE_PATTERNS 2>/dev/null); then
             PR_TOTAL=$(echo "$ALL_FILES" | grep -c '.' || true)
-            ALL_FILES=$(LC_ALL=C comm -12 <(printf '%s\n' "$ALL_FILES" | LC_ALL=C sort -u) <(printf '%s\n' "$INC" | LC_ALL=C sort -u) | sed '/^$/d')
+            ALL_SORTED=$(printf '%s\n' "$ALL_FILES" | LC_ALL=C sort -u)
+            ALL_FILES=$(LC_ALL=C sort -u \
+              <(LC_ALL=C comm -12 <(printf '%s\n' "$ALL_SORTED") <(printf '%s\n' "$INC" | LC_ALL=C sort -u)) \
+              <(LC_ALL=C comm -23 <(printf '%s\n' "$ALL_SORTED") <(LC_ALL=C sort -u "$PRIOR_LIST")) | sed '/^$/d')
             NARROWED=true
             if [ -z "$ALL_FILES" ]; then UNCHANGED=true; fi
-            MSG="Code Smell Detection: the previous head ${BEFORE:0:12} was scanned clean; re-scanning the $(echo "$ALL_FILES" | grep -c '.' || true) of $PR_TOTAL PR file(s) this push changed"
+            MSG="Code Smell Detection: the previous head ${BEFORE:0:12} was scanned clean; re-scanning the $(echo "$ALL_FILES" | grep -c '.' || true) of $PR_TOTAL PR file(s) this push changed or that scan did not cover"
             echo "::notice::$MSG"
             echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -674,7 +696,9 @@ jobs:
       # and calls the scan clean only when Claude analysed every file it was
       # given (no truncation) and its result has no finding and no non-zero
       # count, or when no PR file had changed since a clean previous head.
-      # The payload file is the one the shared publish block extracts.
+      # The payload file is the one the shared publish block extracts; the
+      # PR file list is the one the `changed` step wrote, stored so the next
+      # push can tell which PR files this scan did not cover.
       - name: Check whether this scan was clean
         id: clean
         if: github.event_name == 'pull_request' && steps.scankey.outputs.prefix != ''
@@ -694,9 +718,14 @@ jobs:
                          and ([to_entries[] | .value | numbers | select(. != 0)] | length) == 0' "$payload" >/dev/null 2>&1; then
             clean=true
           fi
+          if [ "$clean" = true ] && [ ! -f "$RUNNER_TEMP/analysis-pr-files" ]; then
+            clean=false
+          fi
           if [ "$clean" = true ]; then
+            rm -rf "$RUNNER_TEMP/analysis-clean-marker"
             mkdir -p "$RUNNER_TEMP/analysis-clean-marker"
             printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/analysis-clean-marker/scanned"
+            cp "$RUNNER_TEMP/analysis-pr-files" "$RUNNER_TEMP/analysis-clean-marker/pr-files"
           fi
           echo "clean=$clean" >> "$GITHUB_OUTPUT"
           echo "Clean-scan marker for this head: $clean"
@@ -707,3 +736,24 @@ jobs:
         with:
           path: ${{ runner.temp }}/analysis-clean-marker
           key: ${{ steps.scankey.outputs.prefix }}-${{ github.event.pull_request.head.sha }}
+
+      # A run on this head that was not clean (a finding, a failed, skipped
+      # or truncated analysis, a failing gate) records that, so the next push
+      # does not trust a clean marker an earlier run on the same head left.
+      # `!cancelled()` lets these run after a failing step; a run that skipped
+      # the analysis with nothing failing writes nothing. They only ever
+      # write a marker that turns narrowing off.
+      - name: Mark a scan that was not clean
+        id: dirty
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.scankey.outputs.prefix != '' && steps.clean.outputs.clean != 'true' && (steps.analyze.outcome != 'skipped' || failure()) }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/analysis-dirty-marker"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/analysis-dirty-marker/scanned"
+
+      - name: Record a scan that was not clean
+        if: ${{ !cancelled() && steps.dirty.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/analysis-dirty-marker
+          key: ${{ steps.scankey.outputs.prefix }}-dirty-${{ github.event.pull_request.head.sha }}
