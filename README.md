@@ -62,7 +62,7 @@ Call these from any FVH repo using `uses: ForumViriumHelsinki/.github/.github/wo
 | Workflow | Description |
 |----------|-------------|
 | `reusable-claude-review.yml` | Automated PR review |
-| `reusable-auto-fix.yml` | Analyze failed workflow runs, then auto-fix (commit + push) or open an issue |
+| `reusable-auto-fix.yml` | Analyze failed workflow runs, then auto-fix (commit + push) or report the cause: a comment on the branch's open PR, or an issue when there is none |
 | `reusable-auto-resolve-conflicts.yml` | Resolve PR merge conflicts with Claude Code; stale automated PRs are closed instead |
 
 ### AI coding rules
