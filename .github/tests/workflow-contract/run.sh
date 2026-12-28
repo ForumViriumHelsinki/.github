@@ -5,6 +5,7 @@
 #      includes workflow_call) and declares a top-level `permissions:` map, so
 #      a caller never hands it more token scope than it asked for. GitHub
 #      accepts both extensions for workflow files, so both are scanned.
+#      Every job sets `timeout-minutes`.
 #   2. Every workflow-templates/<name>.yml has a <name>.properties.json that
 #      parses and carries the two keys GitHub requires (name, description),
 #      and no metadata file is orphaned. GitHub documents templates as .yml
@@ -57,6 +58,10 @@ for f in ${reusables[@]+"${reusables[@]}"}; do
     '!!str') fail "$f: top-level \`permissions:\` is the string '$(yq '.permissions' "$f")'; declare an explicit map of scopes" ;;
     *) fail "$f: no top-level \`permissions:\` map" ;;
   esac
+  # GitHub's default is 360 minutes, which a hung job bills in full.
+  # A job that calls another workflow cannot set one.
+  untimed="$(yq '[.jobs | to_entries | .[] | select(.value | (has("uses") or has("timeout-minutes")) | not) | .key] | join(" ")' "$f")"
+  if [ -z "$untimed" ]; then pass; else fail "$f: job(s) without \`timeout-minutes\`: $untimed"; fi
 done
 
 # ------------------------------------------------------------ 2. templates
