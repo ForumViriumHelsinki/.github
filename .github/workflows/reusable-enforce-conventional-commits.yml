@@ -80,6 +80,7 @@ jobs:
     name: Fix PR title
     # ubuntu-slim: github-script only — no checkout, no toolchain.
     runs-on: ubuntu-slim
+    timeout-minutes: 10
     steps:
       - name: Auto-fix PR title to conventional commits format
         uses: actions/github-script@v8
