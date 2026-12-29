@@ -676,7 +676,7 @@ jobs:
           if [ "$ANALYZE_OUTCOME" = "success" ]; then
             if [ "${PUBLISH_DEGRADED:-}" != "false" ]; then
               if [ -z "${EXECUTION_FILE:-}" ] && caller_edited; then
-                MSG="$TITLE: nothing was analysed. This change edits the workflow file that calls the scan, and claude-code-action does not run until that file matches the default branch. The scan runs again on the first pull request after the merge."
+                MSG="$TITLE: nothing was analysed. The workflow file that calls the scan differs from the default branch's copy, and claude-code-action does not run until the two match. The files in this change were not scanned: a later pull request scans only its own changes."
                 echo "::warning::$MSG"
                 printf '%s\n' "$MSG" >> "$GITHUB_STEP_SUMMARY"
                 exit 0
