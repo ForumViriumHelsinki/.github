@@ -95,6 +95,11 @@ on:
         required: false
         type: string
         default: '--model claude-opus-4-8 --effort medium --max-turns 30'
+      timeout_minutes:
+        description: 'Job timeout in minutes'
+        required: false
+        type: number
+        default: 30
       allowed_tools:
         description: >-
           Comma-separated tools passed to --allowedTools, added to the action's own
@@ -150,7 +155,7 @@ permissions:
 jobs:
   auto-fix:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - name: Checkout failed branch
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
